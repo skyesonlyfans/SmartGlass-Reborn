@@ -2,192 +2,166 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>SmartGlass Reborn — Xbox 360 Companion</title>
-<meta name="description" content="A homebrew SmartGlass companion for Xbox 360: dashboard, animated avatar mirror, controller, game companions for GTA V and GTA Online, Aurora and XBLGhost sections.">
-<link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SmartGlass Reborn — Aurora NOVA client</title>
 <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
-<header class="topbar">
-  <div class="brand">
-    <img src="icons/icon.svg" alt="" width="34" height="34">
-    <div>
-      <h1>SmartGlass <span class="accent">Reborn</span></h1>
-      <p class="muted">Xbox 360 companion · homebrew edition</p>
-    </div>
-  </div>
-  <span id="transportBadge" class="badge">Demo console</span>
+<header>
+  <h1>SmartGlass Reborn</h1>
+  <p class="sub">A web client for the Aurora <strong>NOVA</strong> API on a JTAG/RGH Xbox 360. No cloud, no account — it talks straight to your console on your LAN.</p>
+  <p id="conn-status" class="status">Not connected.</p>
 </header>
 
+<nav id="main-nav" hidden>
+  <button data-screen="console" class="nav-btn active">Console</button>
+  <button data-screen="profiles" class="nav-btn">Profiles</button>
+  <button data-screen="screenshots" class="nav-btn">Screenshots</button>
+  <button data-screen="achievements" class="nav-btn">Achievements</button>
+  <button data-screen="session" class="nav-btn">Session</button>
+  <button data-screen="launch" class="nav-btn">Launch</button>
+  <button data-screen="connect" class="nav-btn">Connection</button>
+</nav>
+
+<div id="error-box" hidden>
+  <p id="error-text"></p>
+  <div id="error-hint" hidden>
+    <p><strong>Could not reach the console.</strong> Check the IP and that NOVA's web server is enabled in Aurora, then check how this page is hosted:</p>
+    <ul>
+      <li><strong>Most reliable:</strong> put these files in Aurora's WebUI folder on the console itself (the <code>WebRoot</code> NOVA reports) and open the page from the console's address — same origin, no cross-origin problem.</li>
+      <li><strong>Or:</strong> serve these files from any static host on your LAN (or GitHub Pages) — this only works if the console's NOVA answers cross-origin (CORS) requests from this page's origin.</li>
+    </ul>
+  </div>
+</div>
+
 <main>
-  <!-- Connection -->
-  <section class="card" id="connectCard">
+  <!-- ============ CONNECT ============ -->
+  <section id="screen-connect" class="screen">
     <h2>Connect to your console</h2>
-    <p class="muted">Launch <b>SmartGlassReborn.xex</b> on the 360 — the TV shows its IP and a 6-digit PIN.</p>
-    <div class="pair-row">
-      <input id="ipInput" inputmode="decimal" placeholder="Console IP · 192.168.1.42" aria-label="Console IP">
-      <input id="pinInput" inputmode="numeric" maxlength="6" placeholder="PIN · 6 digits" aria-label="Pairing PIN">
-      <button id="pairBtn" class="primary">Pair</button>
-      <button id="demoBtn">Demo mode</button>
-    </div>
-    <p id="pairMsg" class="msg" role="status"></p>
-    <div class="row gap mt">
-      <b>Nearby consoles</b>
-      <button id="scanBtn">Scan Wi-Fi</button>
-      <span id="scanMsg" class="muted small"></span>
-    </div>
-    <div id="nearbyList" class="tiles mt"></div>
-    <p class="muted small">Consoles running the module on this Wi-Fi appear here, PairDrop-style — tap one to fill its IP, then enter its PIN. Browsers can't hear network announcements, so the app scans this device's subnet for the module's open port (3600). Works best when the app itself is served on your LAN; an HTTPS page may be blocked from scanning by your browser.</p>
+    <form id="connect-form">
+      <label>Console IP / host
+        <input id="f-host" type="text" inputmode="decimal" placeholder="192.168.1.50" required>
+      </label>
+      <label>Port
+        <input id="f-port" type="number" value="9999" min="1" max="65535" required>
+      </label>
+      <label>Username
+        <input id="f-user" type="text" value="xboxhttp" required>
+      </label>
+      <label>Password
+        <input id="f-pass" type="password" value="xboxhttp" required>
+      </label>
+      <button type="submit">Connect</button>
+    </form>
+    <p class="note">Defaults are the documented NOVA defaults (<code>xboxhttp</code> / <code>xboxhttp</code>, port <code>9999</code>) — change them here if you changed them in Aurora. The password is never stored; the session token NOVA returns is kept in this tab's session storage only.</p>
   </section>
 
-  <!-- Console + avatar mirror -->
-  <section class="grid2">
-    <div class="card">
-      <h2 id="consoleName">Console</h2>
-      <p class="muted" id="consoleMeta"></p>
-      <dl class="stats">
-        <div><dt>Now playing</dt><dd id="nowPlaying">—</dd></div>
-        <div><dt>Power</dt><dd id="powerState">—</dd></div>
-        <div><dt>Companions connected</dt><dd id="clientCount">—</dd></div>
-        <div><dt>Console screen</dt><dd><span id="screenSwatch" class="swatch"></span><span id="screenHex">—</span></dd></div>
-        <div><dt>Physical pad</dt><dd id="localPad">—</dd></div>
-        <div><dt>This companion</dt><dd id="remotePad">—</dd></div>
-      </dl>
-      <div class="row gap">
-        <button data-power="guide">Guide</button>
-        <button data-power="restart">Restart</button>
-        <button data-power="off">Power off</button>
+  <!-- ============ CONSOLE ============ -->
+  <section id="screen-console" class="screen" hidden>
+    <div class="row">
+      <h2>Console</h2>
+      <label class="inline"><input type="checkbox" id="auto-refresh"> Auto-refresh (5s)</label>
+      <button id="btn-refresh" type="button">Refresh</button>
+      <button id="btn-pause" type="button">Pause title</button>
+      <button id="btn-resume" type="button">Resume title</button>
+    </div>
+    <p id="thread-feedback" class="note"></p>
+
+    <article class="card"><h3>Running title</h3><div id="card-title">—</div></article>
+    <article class="card"><h3>Temperatures</h3><div id="card-temp">—</div></article>
+    <article class="card"><h3>Memory</h3><div id="card-memory">—</div></article>
+    <article class="card"><h3>System</h3><div id="card-system">—</div></article>
+    <article class="card"><h3>SMC</h3><div id="card-smc">—</div></article>
+    <article class="card"><h3>System Link bandwidth</h3><div id="card-bandwidth">—</div></article>
+    <article class="card"><h3>NOVA plugin</h3><div id="card-plugin">—</div></article>
+    <article class="card"><h3>DashLaunch</h3><div id="card-dashlaunch">—</div></article>
+  </section>
+
+  <!-- ============ PROFILES ============ -->
+  <section id="screen-profiles" class="screen" hidden>
+    <div class="row"><h2>Profiles</h2><button id="btn-profiles-refresh" type="button">Refresh</button></div>
+    <div id="profile-list">—</div>
+  </section>
+
+  <!-- ============ SCREENSHOTS ============ -->
+  <section id="screen-screenshots" class="screen" hidden>
+    <div class="row">
+      <h2>Screenshots</h2>
+      <button id="btn-capture" type="button">Take capture</button>
+      <button id="btn-shots-refresh" type="button">Refresh</button>
+    </div>
+    <p class="note">Captures are stored on the console by NOVA for the running title.</p>
+    <div id="shot-list">—</div>
+    <div id="shot-viewer" hidden>
+      <h3 id="shot-viewer-name"></h3>
+      <canvas id="shot-canvas"></canvas>
+      <p><a id="shot-download" href="#" download="screencapture.png">Download as PNG</a></p>
+    </div>
+  </section>
+
+  <!-- ============ ACHIEVEMENTS ============ -->
+  <section id="screen-achievements" class="screen" hidden>
+    <div class="row"><h2>Achievements — running title</h2><button id="btn-ach-refresh" type="button">Refresh</button></div>
+    <div id="ach-list">—</div>
+  </section>
+
+  <!-- ============ SESSION ============ -->
+  <section id="screen-session" class="screen" hidden>
+    <div class="row"><h2>Session counters</h2><button id="btn-session-refresh" type="button">Refresh</button></div>
+    <div id="session-counters">—</div>
+    <p class="note">Counters reported by NOVA's <code>/update/notification</code> for the current console session.</p>
+  </section>
+
+  <!-- ============ LAUNCH ============ -->
+  <section id="screen-launch" class="screen" hidden>
+    <h2>Launch a title</h2>
+    <form id="launch-form">
+      <label>Executable (exec)
+        <input id="l-exec" type="text" placeholder="default.xex" required>
+      </label>
+      <label>Path (device path to the folder)
+        <input id="l-path" type="text" placeholder="\Device\Harddisk0\Partition1\Games\MyGame" required>
+      </label>
+      <label>Type
+        <select id="l-type">
+          <option value="-1">-1 — None</option>
+          <option value="0" selected>0 — Xbox 360 Executable (xex)</option>
+          <option value="1">1 — Classic Xbox Executable (xbe)</option>
+          <option value="2">2 — Xbox 360 Container</option>
+          <option value="3">3 — Classic Xbox Container</option>
+          <option value="4">4 — XNA Container</option>
+        </select>
+      </label>
+      <div class="row">
+        <button type="submit">Launch on console</button>
+        <button id="btn-fav-add" type="button">Save as favourite</button>
       </div>
-    </div>
-
-    <div class="card avatar-card">
-      <h2>Avatar mirror</h2>
-      <canvas id="avatarCanvas" width="220" height="300" aria-label="Animated mirror of the signed-in Xbox avatar"></canvas>
-      <div class="profile-line"><b id="gamertag">—</b> · <span id="gamerscore">—</span></div>
-      <p class="muted" id="presence">—</p>
-      <p class="muted small">Your signed-in avatar, idling live. Tap it — it waves.
-        Drawn from the profile's avatar descriptor the console reports (the original
-        streamed the 3D model; homebrew re-draws it).</p>
-    </div>
+    </form>
+    <p id="launch-feedback" class="note"></p>
+    <p class="note"><strong>Why no game list?</strong> NOVA does not offer an endpoint that lists your library, so there is nothing real to browse — paths are entered here and can be saved as favourites on this device. Favourites live in this browser's local storage only.</p>
+    <details>
+      <summary>Path roots (from the NOVA documentation)</summary>
+      <ul class="mono">
+        <li>Hdd1:\ = \Device\Harddisk0\Partition1</li>
+        <li>Hdd0:\ = \Device\Harddisk0\Partition0</li>
+        <li>Hddx:\ = \Device\Harddisk0\SystemPartition</li>
+        <li>Usb0:\ = \Device\Mass0</li>
+        <li>Usb1:\ = \Device\Mass1</li>
+        <li>Usb2:\ = \Device\Mass2</li>
+        <li>Dvd:\ = \Device\Cdrom0</li>
+        <li>Flash:\ = \SystemRoot</li>
+      </ul>
+    </details>
+    <h3>Favourites</h3>
+    <div id="fav-list">—</div>
   </section>
-
-  <!-- Controller -->
-  <section class="card">
-    <h2>Controller</h2>
-    <div class="pad">
-      <div class="dpad">
-        <span></span><button data-btn="DPAD_UP" aria-label="D-pad up">▲</button><span></span>
-        <button data-btn="DPAD_LEFT" aria-label="D-pad left">◀</button><span class="hub"></span><button data-btn="DPAD_RIGHT" aria-label="D-pad right">▶</button>
-        <span></span><button data-btn="DPAD_DOWN" aria-label="D-pad down">▼</button><span></span>
-      </div>
-      <div class="mid">
-        <button data-btn="BACK">Back</button>
-        <button data-btn="GUIDE" class="guide">Guide</button>
-        <button data-btn="START">Start</button>
-        <label class="slider">Left stick X <input type="range" min="-32768" max="32767" value="0" data-axis-range="LX"></label>
-        <label class="slider">Right stick Y <input type="range" min="-32768" max="32767" value="0" data-axis-range="RY"></label>
-        <label class="slider">Left trigger <input type="range" min="0" max="255" value="0" data-axis-range="LT"></label>
-        <label class="slider">Right trigger <input type="range" min="0" max="255" value="0" data-axis-range="RT"></label>
-      </div>
-      <div class="abxy">
-        <span></span><button data-btn="Y" class="y">Y</button><span></span>
-        <button data-btn="X" class="x">X</button><span></span><button data-btn="B" class="b">B</button>
-        <span></span><button data-btn="A" class="a">A</button><span></span>
-      </div>
-    </div>
-    <div class="row gap">
-      <button data-btn="LB">LB</button><button data-btn="RB">RB</button>
-      <button data-btn="LS">LS click</button><button data-btn="RS">RS click</button>
-    </div>
-    <p class="muted small">Watch the TV: the console screen colour follows this pad (stick X → red, stick Y → green, RT → blue, LT dims). Desktop: arrow keys = D-pad, Enter = A, Esc = B.</p>
-  </section>
-
-  <!-- Media + text -->
-  <section class="grid2">
-    <div class="card">
-      <h2>Media</h2>
-      <div class="row gap wrap">
-        <button data-media="rw">⏪</button><button data-media="prev">⏮</button>
-        <button data-media="play">▶ Play</button><button data-media="pause">⏸ Pause</button>
-        <button data-media="stop">⏹ Stop</button>
-        <button data-media="next">⏭</button><button data-media="ff">⏩</button>
-      </div>
-    </div>
-    <div class="card">
-      <h2>Send text to console</h2>
-      <div class="pair-row">
-        <input id="textInput" placeholder="Type here, land it on the TV…" aria-label="Text to send">
-        <button id="sendText" class="primary">Send</button>
-      </div>
-    </div>
-  </section>
-
-  <!-- Game companion -->
-  <section class="card" id="companion" hidden>
-    <h2 id="companionTitle">Game companion</h2>
-    <div id="gtaPanel" hidden>
-      <div class="stats" id="gtaStats"></div>
-      <div class="row gap"><button id="gtaOnlineBtn" class="primary">Join GTA Online (Refi)</button></div>
-    </div>
-    <canvas id="mapCanvas" width="640" height="400" aria-label="Game map — tap to set a waypoint"></canvas>
-    <p class="muted small">Tap the map to set a waypoint. Player position, stats and session info sync live from the console.</p>
-    <div class="row gap wrap" id="companionActions"></div>
-  </section>
-
-  <!-- Library -->
-  <section class="card">
-    <h2>Games — tap to open on the console</h2>
-    <div class="tiles" id="gamesGrid"></div>
-    <h2 class="mt">Apps</h2>
-    <div class="tiles" id="appsGrid"></div>
-  </section>
-
-  <!-- Aurora -->
-  <section class="card">
-    <h2>Aurora</h2>
-    <p class="muted" id="auroraMeta">—</p>
-    <div id="auroraGames"></div>
-    <div class="row gap mt">
-      <button id="auroraScan">Scan library</button>
-      <button id="auroraRefresh">Refresh content &amp; covers</button>
-    </div>
-    <p class="muted small">Mirrors your Aurora dashboard library. Launching from here asks the console to boot the title through Aurora's list; trainer counts come from Aurora's database as the XEX reports it.</p>
-  </section>
-
-  <!-- XBLGhost -->
-  <section class="card">
-    <h2>XBLGhost</h2>
-    <div class="stats" id="ghostMeta"></div>
-    <div class="row gap mt">
-      <button id="ghostStealth">Toggle stealth</button>
-      <button id="ghostSpoof">Toggle gold spoof</button>
-      <button id="ghostReconnect">Reconnect</button>
-    </div>
-    <p class="muted small">Status and controls for the XBLGhost plugin as the console reports them. Stealth/KV state is read-only truth from the console — this panel never invents a "clean" status.</p>
-  </section>
-
-  <!-- Activity -->
-  <section class="card">
-    <h2>Activity</h2>
-    <ul id="feed" class="feed"></ul>
-  </section>
-
-  <footer class="muted small">
-    SmartGlass Reborn · homebrew, not affiliated with Microsoft. LAN only — never port-forward port 3600.
-    Served from GitHub Pages or your own LAN host; see the repo README for the HTTPS/LAN note.
-  </footer>
 </main>
 
-<script src="js/protocol.js"></script>
-<script src="js/games.js"></script>
-<script src="js/avatar.js"></script>
+<footer>
+  <p class="note">SmartGlass Reborn v2 — a client for the real Aurora NOVA API. Client logic ported from <em>xbox360-nova</em> (MIT, Hudson Brendon); API documentation by jrobiche (Unlicense). Nothing here talks to Microsoft or any cloud service.</p>
+</footer>
+
+<script src="js/nova.js"></script>
 <script src="js/app.js"></script>
-<script>
-  if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
-    navigator.serviceWorker.register('sw.js').catch(function () {});
-  }
-</script>
 </body>
 </html>
