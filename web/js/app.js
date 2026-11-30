@@ -1,483 +1,572 @@
-/* SmartGlass Reborn — companion app.
- * SmartGlassClient talks the v1 protocol to a real XEX or the Python
- * simulator; until paired it runs an in-page demo console with the same
- * message surface, so the app is fully explorable offline. */
+/*
+ * SmartGlass Reborn v2 — UI for the Aurora NOVA client (js/nova.js).
+ *
+ * Every value shown comes from a live NOVA response. There is no offline
+ * mode and no placeholder data: when a request fails, the screen says so.
+ */
 (function () {
-  'use strict';
-  const P = window.SGRProtocol;
-  const G = window.SGRGames;
-  const $ = (id) => document.getElementById(id);
+  "use strict";
 
-  /* ---------------- Demo console (in-page simulator) ---------------- */
-  function defaultState() {
-    return {
-      console: { name: 'Living Room 360', model: 'Xbox 360 (JTAG/RGH)', ip: 'demo', dash: '17559' },
-      power: 'on',
-      title: { id: 'dashboard', name: 'SmartGlass Reborn', kind: 'homebrew' },
-      screen: '#404040',
-      profile: {
-        gamertag: 'SkyeProbably', gamerscore: 12480, presence: 'Online — Dashboard',
-        avatar: { skin: 'light', hair: 'bob', hairColor: '#23202a', top: 'tee', topColor: '#7ac74f', bottom: 'jeans', bottomColor: '#33507a', shoes: 'sneakers', accessory: 'none' },
-      },
-      localPad: Object.assign(P.emptyPad(), { connected: true }),
-      remotePad: P.emptyPad(),
-      clients: 1,
-      library: G.GAMES.concat(G.APPS),
-      gameCompanion: {
-        gta: {
-          mode: 'story', character: 'Franklin', cash: 45210, bank: 1289000, wanted: 0,
-          player: { x: 0.52, y: 0.60 }, waypoint: null, radio: 'Radio Mirror Park',
-          session: null,
-        },
-      },
-      aurora: {
-        installed: true, version: '1.3.0', theme: 'Default',
-        games: [
-          { id: 'gta5', name: 'Grand Theft Auto V', trainers: 2 },
-          { id: 'minecraft', name: 'Minecraft: Xbox 360 Edition', trainers: 0 },
-          { id: 'halo4', name: 'Halo 4', trainers: 1 },
-        ],
-        updates: 1, lastScan: 'today',
-      },
-      ghost: { loaded: true, stealth: true, server: 'Refi (GTA Online revival)', kvStatus: 'Clean (simulated)', spoofGold: false, lastConnect: 'today' },
-      rev: 1,
-    };
+  var $ = function (id) { return document.getElementById(id); };
+
+  var client = null;
+  var currentScreen = "connect";
+  var refreshTimer = null;
+
+  /* ---------------- label maps (from the NOVA schema docs) ---------------- */
+  var AV_PACK = { 0: "Unknown", 1: "HDMI", 2: "Component", 3: "VGA", 4: "Composite TV", 5: "Composite HD", 6: "HDMI Audio" };
+  var TRAY_STATE = { 0: "Idle", 1: "Closing", 2: "Open", 3: "Opening", 4: "Closed", 5: "Error" };
+  var TILT_STATE = { 0: "Vertical", 1: "Horizontal" };
+  var DVD_MEDIA = { 0: "None", 1: "Xbox 360", 2: "Xbox (Classic)", 3: "Unknown", 4: "DVD Audio", 5: "DVD Movie", 6: "CD Video", 7: "CD Audio", 8: "CD Data", 9: "Game Movie Hybrid", 10: "HD DVD" };
+  var ACH_TYPE = { 1: "Completion", 2: "Leveling", 3: "Unlock", 4: "Event", 5: "Tournament", 6: "Checkpoint", 7: "Other" };
+  var PLUGIN_TYPE = { 1: "Alpha", 2: "Beta", 3: "Release" };
+  var LAUNCH_TYPE_LABEL = { "-1": "None", "0": "xex", "1": "xbe", "2": "xex container", "3": "xbe container", "4": "XNA container" };
+
+  /* ---------------- helpers ---------------- */
+  function esc(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
   }
 
-  class DemoConsole {
-    constructor(onState) {
-      this.state = defaultState();
-      this.onState = onState;
-      this.listeners = [];
-      this.tick = setInterval(() => this.idle(), 900);
-    }
-    idle() {
-      // The demo player wanders Los Santos a little; local pad idles.
-      const g = this.state.gameCompanion.gta;
-      g.player.x = Math.min(0.95, Math.max(0.05, g.player.x + (Math.random() - 0.5) * 0.02));
-      g.player.y = Math.min(0.95, Math.max(0.05, g.player.y + (Math.random() - 0.5) * 0.02));
-      this.push();
-    }
-    push() { this.state.rev++; this.state.screen = P.colorForPad(this.state.remotePad); this.onState(this.state, 'demo'); }
-    handle(cmd) {
-      const s = this.state;
-      switch (cmd.type) {
-        case 'input.button': s.remotePad = P.applyButton(s.remotePad, cmd.button, cmd.pressed); break;
-        case 'input.axis': s.remotePad = P.applyAxis(s.remotePad, cmd.axis, cmd.value); break;
-        case 'launch': {
-          const t = s.library.find((x) => x.id === cmd.titleId);
-          if (t) { s.title = { id: t.id, name: t.name, kind: t.kind }; s.profile.presence = 'Playing ' + t.name; this.event('Launched ' + t.name); }
-          break;
-        }
-        case 'media': this.event('Media: ' + cmd.action); break;
-        case 'text': this.event('Text sent: "' + cmd.text + '"'); break;
-        case 'power': this.event('Power: ' + cmd.action + ' (simulated)'); if (cmd.action === 'guide') s.title = { id: 'dashboard', name: 'Guide', kind: 'system' }; break;
-        case 'game.action': this.gameAction(cmd); break;
-        case 'aurora.action': this.event('Aurora: ' + cmd.action); if (cmd.action === 'scan') { s.aurora.lastScan = 'just now'; s.aurora.updates = 0; } break;
-        case 'ghost.action': {
-          if (cmd.action === 'toggleStealth') s.ghost.stealth = !s.ghost.stealth;
-          if (cmd.action === 'toggleSpoofGold') s.ghost.spoofGold = !s.ghost.spoofGold;
-          this.event('XBLGhost: ' + cmd.action);
-          break;
-        }
-      }
-      this.push();
-    }
-    gameAction(cmd) {
-      const s = this.state, g = s.gameCompanion.gta;
-      if (cmd.game === 'gta') {
-        if (cmd.action === 'setWaypoint' && cmd.data) { g.waypoint = { x: cmd.data.x, y: cmd.data.y, name: cmd.data.name || 'Custom waypoint' }; this.event('GTA waypoint set: ' + g.waypoint.name); }
-        if (cmd.action === 'callContact') this.event('Calling ' + (cmd.data.contact || 'contact') + '… (in-game phone)');
-        if (cmd.action === 'requestVehicle') this.event('Mechanic is delivering your vehicle');
-        if (cmd.action === 'quickGps') this.event('Quick GPS → nearest Pay \'n Spray');
-        if (cmd.action === 'joinOnline') { g.mode = 'online'; g.session = { server: 'Refi', players: 9, rank: 5 }; s.title = { id: 'gta-online', name: 'GTA Online (Refi)', kind: 'game' }; this.event('Joining GTA Online on Refi…'); }
-        if (cmd.action === 'leaveOnline') { g.mode = 'story'; g.session = null; this.event('Left GTA Online'); }
-      } else {
-        this.event(cmd.game + ': ' + cmd.action);
-      }
-    }
-    event(text) { this.listeners.forEach((fn) => fn(text)); }
-    onEvent(fn) { this.listeners.push(fn); }
-    stop() { clearInterval(this.tick); }
+  function fmtBytes(n) {
+    if (typeof n !== "number") return "—";
+    var units = ["B", "KiB", "MiB", "GiB"];
+    var v = n, i = 0;
+    while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+    return v.toFixed(i === 0 ? 0 : 1) + " " + units[i];
   }
 
-  /* ---------------- Real console client ---------------- */
-  class SmartGlassClient {
-    constructor(onState, onEvent) {
-      this.onState = onState; this.onEvent = onEvent;
-      this.ip = localStorage.getItem('sgr.ip') || '';
-      this.token = localStorage.getItem('sgr.token') || '';
-      this.ws = null; this.mode = 'demo'; this.backoff = 1000; this.lastRev = -1;
-      this.pollTimer = null; this.heartbeat = null;
-    }
-    async pair(ip, pin) {
-      const res = await fetch(P.apiBase(ip) + '/pair', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin, deviceName: navigator.platform || 'Web companion' }),
-      });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok || !body.ok) throw new Error(body.error || ('pairing failed (' + res.status + ')'));
-      this.ip = ip; this.token = body.token;
-      localStorage.setItem('sgr.ip', ip); localStorage.setItem('sgr.token', this.token);
-      this.connect();
-      return body.console;
-    }
-    connect() {
-      if (!this.ip || !this.token) return;
-      this.mode = 'live';
-      const url = P.wsUrl(this.ip, this.token);
-      try { this.ws = new WebSocket(url); } catch (e) { this.startPolling(); return; }
-      this.ws.onopen = () => {
-        this.backoff = 1000; this.stopPolling();
-        this.heartbeat = setInterval(() => this.send(P.Commands.ping()), 15000);
-        this.onEvent('Connected to console (WebSocket)');
-      };
-      this.ws.onmessage = (ev) => {
-        const m = P.parseServerMessage(ev.data);
-        if (!m) return;
-        if ((m.type === 'state' || m.type === 'hello') && m.state) {
-          if (m.state.rev === undefined || m.state.rev >= this.lastRev) { this.lastRev = m.state.rev || 0; this.onState(m.state, 'live'); }
-        }
-        if (m.type === 'event' && m.text) this.onEvent(m.text);
-      };
-      this.ws.onclose = () => {
-        clearInterval(this.heartbeat);
-        this.startPolling();
-        setTimeout(() => { if (this.mode === 'live') this.connect(); }, this.backoff);
-        this.backoff = Math.min(15000, this.backoff * 2);
-      };
-      this.ws.onerror = () => { try { this.ws.close(); } catch (e) {} };
-    }
-    startPolling() {
-      if (this.pollTimer || !this.ip) return;
-      const poll = async () => {
-        try {
-          const r = await fetch(P.apiBase(this.ip) + '/state', { headers: { Authorization: 'Bearer ' + this.token } });
-          if (r.ok) { const s = await r.json(); if (s.rev >= this.lastRev) { this.lastRev = s.rev; this.onState(s, 'live (polling)'); } }
-        } catch (e) { /* console unreachable; keep polling quietly */ }
-      };
-      poll();
-      this.pollTimer = setInterval(poll, 1500);
-    }
-    stopPolling() { clearInterval(this.pollTimer); this.pollTimer = null; }
-    send(cmd) {
-      if (this.ws && this.ws.readyState === WebSocket.OPEN) { this.ws.send(JSON.stringify(cmd)); return true; }
-      if (this.mode === 'live' && this.ip) {
-        fetch(P.apiBase(this.ip) + '/command', {
-          method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + this.token },
-          body: JSON.stringify(cmd),
-        }).catch(() => {});
-        return true;
-      }
-      return false;
-    }
-    disconnect() {
-      this.mode = 'demo'; this.stopPolling(); clearInterval(this.heartbeat);
-      if (this.ws) { this.ws.onclose = null; this.ws.close(); this.ws = null; }
-      localStorage.removeItem('sgr.token'); this.token = '';
-    }
+  function fmtTemp(v, celsius) {
+    if (typeof v !== "number") return "—";
+    return v.toFixed(1) + (celsius ? " °C" : " °F");
   }
 
-  /* ---------------- UI ---------------- */
-  const feed = [];
-  let state = defaultState();
-  let transport = 'demo';
-  const demo = new DemoConsole((s, t) => { if (transport === 'demo') render(s, t); });
-  demo.onEvent(addFeed);
-  const client = new SmartGlassClient(
-    (s, t) => { transport = t; render(s, t); },
-    addFeed,
-  );
-  const avatarCtl = window.SGRAvatar.animate($('avatarCanvas'), state.profile.avatar);
-  $('avatarCanvas').addEventListener('click', () => avatarCtl.wave());
-
-  function addFeed(text) {
-    feed.unshift(new Date().toLocaleTimeString() + ' — ' + text);
-    if (feed.length > 30) feed.pop();
-    $('feed').innerHTML = feed.map((f) => '<li>' + f.replace(/</g, '&lt;') + '</li>').join('');
-  }
-
-  function send(cmd) {
-    if (transport === 'demo' || client.mode !== 'live') demo.handle(cmd);
-    else if (!client.send(cmd)) demo.handle(cmd);
-  }
-
-  function render(s, t) {
-    state = s; transport = t;
-    $('transportBadge').textContent = t === 'demo' ? 'Demo console' : 'Live · ' + t;
-    $('consoleName').textContent = s.console.name;
-    $('consoleMeta').textContent = s.console.model + ' · dash ' + s.console.dash + ' · ' + s.console.ip;
-    $('nowPlaying').textContent = s.title.name;
-    $('powerState').textContent = s.power;
-    $('clientCount').textContent = s.clients;
-    $('screenSwatch').style.background = s.screen;
-    $('screenHex').textContent = s.screen;
-    // profile + avatar mirror
-    $('gamertag').textContent = s.profile.gamertag;
-    $('gamerscore').textContent = s.profile.gamerscore.toLocaleString() + ' G';
-    $('presence').textContent = s.profile.presence;
-    avatarCtl.setDescriptor(s.profile.avatar);
-    // pads
-    $('localPad').textContent = padSummary(s.localPad);
-    $('remotePad').textContent = padSummary(s.remotePad);
-    document.querySelectorAll('[data-btn]').forEach((el) => {
-      el.classList.toggle('pressed', s.remotePad.buttons.includes(el.dataset.btn));
+  function kvTable(rows) {
+    var html = '<table class="kv">';
+    rows.forEach(function (r) {
+      html += "<tr><th>" + esc(r[0]) + "</th><td>" + r[1] + "</td></tr>";
     });
-    renderLibrary(s); renderCompanion(s); renderAurora(s); renderGhost(s);
-  }
-  function padSummary(p) {
-    if (!p.connected) return 'not connected';
-    const parts = [];
-    if (p.buttons.length) parts.push(p.buttons.join(' '));
-    if (p.lx || p.ly) parts.push('L ' + p.lx + ',' + p.ly);
-    if (p.rx || p.ry) parts.push('R ' + p.rx + ',' + p.ry);
-    if (p.lt) parts.push('LT ' + p.lt);
-    if (p.rt) parts.push('RT ' + p.rt);
-    return parts.length ? parts.join(' · ') : 'idle';
+    return html + "</table>";
   }
 
-  function renderLibrary(s) {
-    const mk = (items, el) => {
-      el.innerHTML = '';
-      items.forEach((item) => {
-        const b = document.createElement('button');
-        b.className = 'tile' + (s.title.id === item.id ? ' running' : '');
-        b.innerHTML = '<span class="tile-name"></span><span class="tile-kind"></span>';
-        b.querySelector('.tile-name').textContent = item.name;
-        b.querySelector('.tile-kind').textContent = item.kind + (s.title.id === item.id ? ' · running' : '');
-        b.addEventListener('click', () => send(P.Commands.launch(item.id)));
-        el.appendChild(b);
-      });
-    };
-    mk(s.library.filter((x) => x.kind === 'game' || x.kind === 'system'), $('gamesGrid'));
-    mk(s.library.filter((x) => x.kind === 'app'), $('appsGrid'));
-  }
-
-  /* --- Game companion panels --- */
-  function renderCompanion(s) {
-    const mod = G.companionForTitle(s.title.id);
-    const wrap = $('companion');
-    if (!mod) { wrap.hidden = true; return; }
-    wrap.hidden = false;
-    $('companionTitle').textContent = mod.title + ' — ' + s.title.name;
-    const acts = $('companionActions');
-    acts.innerHTML = '';
-    mod.actions.forEach((a) => {
-      const b = document.createElement('button');
-      b.textContent = a.label; b.className = 'chip';
-      b.addEventListener('click', () => send(P.Commands.game(mod.key, a.action, a.data || {})));
-      acts.appendChild(b);
-    });
-    if (mod.key === 'gta') renderGta(s); else { $('gtaPanel').hidden = true; drawMap(mod, null); }
-  }
-
-  function renderGta(s) {
-    const g = s.gameCompanion && s.gameCompanion.gta;
-    $('gtaPanel').hidden = !g;
-    if (!g) return;
-    $('gtaStats').innerHTML =
-      '<div><b>Mode</b>' + (g.mode === 'online' ? 'GTA Online' : 'Story') + '</div>' +
-      '<div><b>Character</b>' + g.character + '</div>' +
-      '<div><b>Cash</b>$' + g.cash.toLocaleString() + '</div>' +
-      '<div><b>Bank</b>$' + g.bank.toLocaleString() + '</div>' +
-      '<div><b>Wanted</b>' + ('★'.repeat(g.wanted) || '—') + '</div>' +
-      '<div><b>Radio</b>' + g.radio + '</div>' +
-      (g.session ? '<div><b>Session</b>' + g.session.server + ' · ' + g.session.players + ' players · rank ' + g.session.rank + '</div>' : '');
-    $('gtaOnlineBtn').textContent = g.mode === 'online' ? 'Leave GTA Online' : 'Join GTA Online (Refi)';
-    drawMap(G.COMPANIONS.gta, g);
-  }
-
-  function drawMap(mod, g) {
-    const c = $('mapCanvas'), ctx = c.getContext('2d');
-    const w = c.width, h = c.height;
-    ctx.clearRect(0, 0, w, h);
-    ctx.fillStyle = '#0e2a1e'; ctx.fillRect(0, 0, w, h);
-    // stylised landmass
-    ctx.fillStyle = '#275c3d';
-    ctx.beginPath();
-    ctx.moveTo(w * 0.08, h * 0.9); ctx.lineTo(w * 0.2, h * 0.35); ctx.lineTo(w * 0.42, h * 0.06);
-    ctx.lineTo(w * 0.78, h * 0.12); ctx.lineTo(w * 0.93, h * 0.45); ctx.lineTo(w * 0.82, h * 0.9);
-    ctx.closePath(); ctx.fill();
-    ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 2;
-    for (let i = 1; i < 5; i++) { ctx.beginPath(); ctx.moveTo(w * i / 5, h * 0.08); ctx.lineTo(w * i / 5 + 20, h * 0.92); ctx.stroke(); }
-    (mod.pois || []).forEach((poi) => {
-      ctx.fillStyle = '#ffd34d';
-      ctx.beginPath(); ctx.arc(poi.x * w, poi.y * h, 5, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#fff'; ctx.font = '11px system-ui';
-      ctx.fillText(poi.name, poi.x * w + 8, poi.y * h + 4);
-    });
-    if (g) {
-      if (g.waypoint) {
-        ctx.fillStyle = '#c586ff';
-        ctx.beginPath(); ctx.arc(g.waypoint.x * w, g.waypoint.y * h, 7, 0, Math.PI * 2); ctx.fill();
-        ctx.fillStyle = '#fff'; ctx.fillText('Waypoint', g.waypoint.x * w + 10, g.waypoint.y * h - 6);
-      }
-      ctx.fillStyle = '#4dc3ff';
-      ctx.beginPath(); ctx.arc(g.player.x * w, g.player.y * h, 6, 0, Math.PI * 2); ctx.fill();
-      ctx.strokeStyle = '#fff'; ctx.stroke();
+  function showError(err) {
+    var box = $("error-box");
+    var hint = $("error-hint");
+    box.hidden = false;
+    if (err instanceof Nova.NovaAuthError) {
+      $("error-text").textContent = "NOVA refused the sign-in: " + err.message + " Check the username and password (in Aurora's NOVA settings if you changed them).";
+      hint.hidden = true;
+    } else if (err instanceof Nova.NovaConnectionError) {
+      $("error-text").textContent = err.message;
+      hint.hidden = false;
+    } else if (err instanceof Nova.NovaHttpError) {
+      $("error-text").textContent = "The console answered with HTTP " + err.status + ".";
+      hint.hidden = true;
+    } else {
+      $("error-text").textContent = String(err && err.message ? err.message : err);
+      hint.hidden = true;
     }
-    c.onclick = (ev) => {
-      const r = c.getBoundingClientRect();
-      const x = (ev.clientX - r.left) / r.width, y = (ev.clientY - r.top) / r.height;
-      send(P.Commands.game(mod.key, 'setWaypoint', { x: +x.toFixed(3), y: +y.toFixed(3), name: 'Custom waypoint' }));
-    };
   }
 
-  function renderAurora(s) {
-    if (!s.aurora) return;
-    $('auroraMeta').textContent = 'Aurora ' + s.aurora.version + ' · theme ' + s.aurora.theme + ' · last scan ' + s.aurora.lastScan + (s.aurora.updates ? ' · ' + s.aurora.updates + ' update(s) available' : '');
-    const el = $('auroraGames'); el.innerHTML = '';
-    s.aurora.games.forEach((g) => {
-      const row = document.createElement('div'); row.className = 'row';
-      row.innerHTML = '<span></span><span class="muted"></span>';
-      row.querySelector('span').textContent = g.name;
-      row.querySelector('.muted').textContent = g.trainers ? g.trainers + ' trainer(s)' : 'no trainers';
-      const b = document.createElement('button'); b.className = 'chip'; b.textContent = 'Launch in Aurora';
-      b.addEventListener('click', () => send(P.Commands.aurora('launch', { id: g.id })));
-      row.appendChild(b); el.appendChild(row);
+  function clearError() {
+    $("error-box").hidden = true;
+  }
+
+  function cardError(el, err) {
+    el.innerHTML = "";
+    var p = document.createElement("p");
+    p.className = "note";
+    p.textContent = "Could not load: " + (err && err.message ? err.message : err);
+    el.appendChild(p);
+  }
+
+  /* ---------------- BMP decoding (NOVA images are BMP) ---------------- */
+  function drawBmpToCanvas(arrayBuffer, canvas) {
+    var bytes = new Uint8Array(arrayBuffer);
+    var view = new DataView(arrayBuffer);
+    if (bytes.length < 54 || bytes[0] !== 0x42 || bytes[1] !== 0x4d) {
+      throw new Error("Response was not a BMP image");
+    }
+    var dataOffset = view.getUint32(10, true);
+    var width = view.getInt32(18, true);
+    var heightRaw = view.getInt32(22, true);
+    var bpp = view.getUint16(28, true);
+    var compression = view.getUint32(30, true);
+    if (compression !== 0 || (bpp !== 24 && bpp !== 32)) {
+      throw new Error("Unsupported BMP format (bpp " + bpp + ", compression " + compression + ")");
+    }
+    var topDown = heightRaw < 0;
+    var height = Math.abs(heightRaw);
+    var bytesPerPixel = bpp / 8;
+    var rowSize = Math.floor((bpp * width + 31) / 32) * 4;
+    canvas.width = width;
+    canvas.height = height;
+    var ctx = canvas.getContext("2d");
+    var img = ctx.createImageData(width, height);
+    for (var y = 0; y < height; y++) {
+      var srcY = topDown ? y : height - 1 - y;
+      for (var x = 0; x < width; x++) {
+        var src = dataOffset + srcY * rowSize + x * bytesPerPixel;
+        var dst = (y * width + x) * 4;
+        img.data[dst] = bytes[src + 2];     // R
+        img.data[dst + 1] = bytes[src + 1]; // G
+        img.data[dst + 2] = bytes[src];     // B
+        img.data[dst + 3] = bpp === 32 ? bytes[src + 3] : 255;
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+  }
+
+  /* ---------------- navigation ---------------- */
+  function showScreen(name) {
+    currentScreen = name;
+    document.querySelectorAll(".screen").forEach(function (s) {
+      s.hidden = s.id !== "screen-" + name;
     });
+    document.querySelectorAll(".nav-btn").forEach(function (b) {
+      b.classList.toggle("active", b.dataset.screen === name);
+    });
+    if (!client) return;
+    if (name === "console") loadConsole();
+    if (name === "profiles") loadProfiles();
+    if (name === "screenshots") loadScreenshots();
+    if (name === "achievements") loadAchievements();
+    if (name === "session") loadSession();
   }
 
-  function renderGhost(s) {
-    if (!s.ghost) return;
-    $('ghostMeta').innerHTML =
-      '<div><b>Plugin</b>' + (s.ghost.loaded ? 'loaded' : 'not loaded') + '</div>' +
-      '<div><b>Stealth</b>' + (s.ghost.stealth ? 'on' : 'off') + '</div>' +
-      '<div><b>Server</b>' + s.ghost.server + '</div>' +
-      '<div><b>KV status</b>' + s.ghost.kvStatus + '</div>' +
-      '<div><b>Gold spoof</b>' + (s.ghost.spoofGold ? 'on' : 'off') + '</div>' +
-      '<div><b>Last connect</b>' + s.ghost.lastConnect + '</div>';
-  }
-
-  /* ---------------- Controls wiring ---------------- */
-  document.querySelectorAll('[data-btn]').forEach((el) => {
-    const btn = el.dataset.btn;
-    const down = (e) => { e.preventDefault(); send(P.Commands.button(btn, true)); };
-    const up = (e) => { e.preventDefault(); send(P.Commands.button(btn, false)); };
-    el.addEventListener('pointerdown', down);
-    el.addEventListener('pointerup', up);
-    el.addEventListener('pointerleave', up);
-    el.addEventListener('pointercancel', up);
+  document.querySelectorAll(".nav-btn").forEach(function (b) {
+    b.addEventListener("click", function () { showScreen(b.dataset.screen); });
   });
-  document.querySelectorAll('[data-media]').forEach((el) =>
-    el.addEventListener('click', () => send(P.Commands.media(el.dataset.media))));
-  document.querySelectorAll('[data-power]').forEach((el) =>
-    el.addEventListener('click', () => send(P.Commands.power(el.dataset.power))));
-  document.querySelectorAll('[data-axis-range]').forEach((el) => {
-    el.addEventListener('input', () => send(P.Commands.axis(el.dataset.axisRange, +el.value)));
-    el.addEventListener('change', () => { send(P.Commands.axis(el.dataset.axisRange, 0)); el.value = 0; });
-  });
-  $('sendText').addEventListener('click', () => { send(P.Commands.text($('textInput').value)); $('textInput').value = ''; });
-  $('gtaOnlineBtn').addEventListener('click', () => {
-    const g = state.gameCompanion && state.gameCompanion.gta;
-    send(P.Commands.game('gta', g && g.mode === 'online' ? 'leaveOnline' : 'joinOnline', {}));
-  });
-  $('auroraScan').addEventListener('click', () => send(P.Commands.aurora('scan', {})));
-  $('auroraRefresh').addEventListener('click', () => send(P.Commands.aurora('refreshContent', {})));
-  $('ghostStealth').addEventListener('click', () => send(P.Commands.ghost('toggleStealth', {})));
-  $('ghostSpoof').addEventListener('click', () => send(P.Commands.ghost('toggleSpoofGold', {})));
-  $('ghostReconnect').addEventListener('click', () => send(P.Commands.ghost('reconnect', {})));
 
-  /* --- Nearby console discovery: subnet scan for the module's status port --- */
-  async function detectLocalIp() {
+  /* ---------------- connect ---------------- */
+  try {
+    var saved = JSON.parse(localStorage.getItem("sgr2.connection") || "null");
+    if (saved) {
+      if (saved.host) $("f-host").value = saved.host;
+      if (saved.port) $("f-port").value = saved.port;
+      if (saved.user) $("f-user").value = saved.user;
+    }
+  } catch (e) { /* no saved connection */ }
+
+  $("connect-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    clearError();
+    var host = $("f-host").value.trim();
+    var port = parseInt($("f-port").value, 10) || 9999;
+    var user = $("f-user").value;
+    var pass = $("f-pass").value;
     try {
-      const pc = new RTCPeerConnection({ iceServers: [] });
-      pc.createDataChannel('sgr');
-      const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
-      return await new Promise((resolve) => {
-        const done = (v) => { try { pc.close(); } catch (e) {} resolve(v); };
-        const timer = setTimeout(() => done(null), 1200);
-        pc.onicecandidate = (ev) => {
-          if (!ev.candidate) return;
-          const ip = P.ipFromIceCandidate(ev.candidate.candidate);
-          if (ip && !ip.startsWith('169.254')) { clearTimeout(timer); done(ip); }
-        };
-      });
-    } catch (e) { return null; }
-  }
-
-  async function probeConsole(ip, timeoutMs) {
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), timeoutMs || 700);
-    try {
-      const r = await fetch(P.statusUrl(ip), { signal: ctl.signal });
-      if (!r.ok) return null;
-      const body = await r.json();
-      return P.isConsoleStatus(body) ? body : null;
-    } catch (e) { return null; } finally { clearTimeout(timer); }
-  }
-
-  async function scanNearby() {
-    const listEl = $('nearbyList');
-    listEl.innerHTML = '';
-    $('scanBtn').disabled = true;
-    const subnets = [];
-    const localIp = await detectLocalIp();
-    const own = P.subnetOf(localIp || '');
-    if (own) subnets.push(own);
-    if (location.hostname && P.isValidIp(location.hostname)) {
-      const hostSubnet = P.subnetOf(location.hostname);
-      if (hostSubnet && !subnets.includes(hostSubnet)) subnets.push(hostSubnet);
-    }
-    for (const s of P.COMMON_SUBNETS) { if (subnets.length < 3 && !subnets.includes(s)) subnets.push(s); }
-
-    const found = [];
-    const seen = new Set();
-    for (const subnet of subnets) {
-      $('scanMsg').textContent = 'Scanning ' + subnet + '.x …';
-      const hosts = [];
-      for (let i = 1; i <= 254; i++) hosts.push(subnet + '.' + i);
-      for (let at = 0; at < hosts.length; at += 32) {
-        const batch = hosts.slice(at, at + 32);
-        const results = await Promise.all(batch.map(async (ip) => ({ ip, st: await probeConsole(ip) })));
-        for (const { ip, st } of results) {
-          if (st && !seen.has(ip)) {
-            seen.add(ip); found.push({ ip, st });
-            const b = document.createElement('button');
-            b.className = 'tile';
-            b.innerHTML = '<span class="tile-name"></span><span class="tile-kind"></span>';
-            b.querySelector('.tile-name').textContent = '📺 ' + (st.name || 'SmartGlass Reborn');
-            b.querySelector('.tile-kind').textContent = ip + ' · ' + (st.clients || 0) + ' companion(s) · tap to use';
-            b.addEventListener('click', () => {
-              $('ipInput').value = ip;
-              $('pinInput').focus();
-              $('pairMsg').textContent = 'Console selected — enter the PIN from its TV.';
-            });
-            listEl.appendChild(b);
-          }
-        }
-      }
-      if (found.length && subnet === subnets[0]) break; // found on our own subnet: done
-    }
-    $('scanMsg').textContent = found.length ? found.length + ' console(s) found' : 'No consoles found — is the module running? You can still type the IP.';
-    $('scanBtn').disabled = false;
-    return found;
-  }
-  $('scanBtn').addEventListener('click', scanNearby);
-
-  $('pairBtn').addEventListener('click', async () => {
-    const ip = $('ipInput').value.trim(), pin = $('pinInput').value.trim();
-    $('pairMsg').textContent = '';
-    if (!P.isValidIp(ip)) { $('pairMsg').textContent = 'Enter the console IP shown on the TV (e.g. 192.168.1.42).'; return; }
-    if (!P.isValidPin(pin)) { $('pairMsg').textContent = 'The PIN is 6 digits, shown on the TV.'; return; }
-    try {
-      $('pairMsg').textContent = 'Pairing…';
-      await client.pair(ip, pin);
-      demo.stop();
-      $('pairMsg').textContent = 'Paired. You are live.';
-      addFeed('Paired with ' + ip);
-    } catch (e) { $('pairMsg').textContent = 'Pairing failed: ' + e.message; }
+      localStorage.setItem("sgr2.connection", JSON.stringify({ host: host, port: port, user: user }));
+    } catch (e) { /* storage unavailable */ }
+    client = new Nova.NovaClient(host, port, user, pass);
+    $("conn-status").textContent = "Connecting to " + host + ":" + port + "…";
+    client.authenticate().then(function () {
+      $("conn-status").textContent = "Connected to " + host + ":" + port + " (NOVA).";
+      $("main-nav").hidden = false;
+      showScreen("console");
+    }).catch(function (err) {
+      client = null;
+      $("conn-status").textContent = "Not connected.";
+      showError(err);
+    });
   });
-  $('demoBtn').addEventListener('click', () => { client.disconnect(); transport = 'demo'; render(demo.state, 'demo'); addFeed('Back to demo console'); });
-  $('ipInput').value = client.ip || '';
 
-  // Keyboard as controller (handy on desktop): WASD = left stick, arrows = dpad.
-  const keyBtn = { ArrowUp: 'DPAD_UP', ArrowDown: 'DPAD_DOWN', ArrowLeft: 'DPAD_LEFT', ArrowRight: 'DPAD_RIGHT', Enter: 'A', Escape: 'B' };
-  window.addEventListener('keydown', (e) => { if (keyBtn[e.key] && !e.repeat && document.activeElement.tagName !== 'INPUT') send(P.Commands.button(keyBtn[e.key], true)); });
-  window.addEventListener('keyup', (e) => { if (keyBtn[e.key] && document.activeElement.tagName !== 'INPUT') send(P.Commands.button(keyBtn[e.key], false)); });
+  /* ---------------- console screen ---------------- */
+  function settle(promise, el, render) {
+    return promise.then(function (data) {
+      el.innerHTML = "";
+      render(data, el);
+    }).catch(function (err) {
+      cardError(el, err);
+    });
+  }
 
-  render(state, 'demo');
-  addFeed('Demo console ready — pair a real console above, or just play.');
-  if (client.ip && client.token) { client.connect(); addFeed('Reconnecting to saved console ' + client.ip + '…'); }
+  function loadConsole() {
+    if (!client) return;
+    settle(client.getTitle(), $("card-title"), function (t, el) {
+      if (!t) { el.textContent = "No title data returned."; return; }
+      el.innerHTML = kvTable([
+        ["Title ID", '<span class="mono">' + esc(t.titleid) + "</span>"],
+        ["Media ID", '<span class="mono">' + esc(t.mediaid) + "</span>"],
+        ["Path", '<span class="mono">' + esc(t.path) + "</span>"],
+        ["Resolution", esc(t.resolution ? t.resolution.width + " × " + t.resolution.height : "—")],
+        ["Title update", "TU " + esc(t.tuver)],
+        ["Version (base → current)", esc(t.version ? t.version.base + " → " + t.version.current : "—")],
+        ["Disc", esc(t.disc ? t.disc.current + " of " + t.disc.count : "—")],
+      ]);
+    });
+    settle(client.getTemperature(), $("card-temp"), function (t, el) {
+      if (!t) { el.textContent = "No temperature data returned."; return; }
+      el.innerHTML = kvTable([
+        ["CPU", esc(fmtTemp(t.cpu, t.celsius))],
+        ["GPU", esc(fmtTemp(t.gpu, t.celsius))],
+        ["Memory", esc(fmtTemp(t.memory, t.celsius))],
+        ["Case", esc(fmtTemp(t.case, t.celsius))],
+        ["Unit", t.celsius ? "Celsius" : "Fahrenheit"],
+      ]);
+    });
+    settle(client.getMemory(), $("card-memory"), function (m, el) {
+      if (!m) { el.textContent = "No memory data returned."; return; }
+      var pct = m.total ? Math.round((m.used / m.total) * 100) : 0;
+      el.innerHTML = kvTable([
+        ["Used", esc(fmtBytes(m.used))],
+        ["Free", esc(fmtBytes(m.free))],
+        ["Total", esc(fmtBytes(m.total))],
+      ]) + '<div class="bar"><div style="width:' + pct + '%"></div></div><p class="note">' + pct + "% used</p>";
+    });
+    settle(client.getSystem(), $("card-system"), function (s, el) {
+      if (!s) { el.textContent = "No system data returned."; return; }
+      var showKeys = $("reveal-keys") && $("reveal-keys").checked;
+      function key(v) {
+        return showKeys ? '<span class="mono">' + esc(v) + "</span>" : "•••••••••••••••••••• (hidden)";
+      }
+      el.innerHTML = kvTable([
+        ["Motherboard", esc(s.console ? s.console.motherboard : "—")],
+        ["Console type", esc(s.console ? s.console.type : "—")],
+        ["Serial", '<span class="mono">' + esc(s.serial) + "</span>"],
+        ["Console ID", '<span class="mono">' + esc(s.consoleid) + "</span>"],
+        ["Dashboard version", esc(s.version ? s.version.major + "." + s.version.minor + "." + s.version.build + "." + s.version.qfe : "—")],
+        ["CPU key", key(s.cpukey)],
+        ["DVD key", key(s.dvdkey)],
+      ]) + '<label class="inline"><input type="checkbox" id="reveal-keys"' + (showKeys ? " checked" : "") + "> Reveal CPU / DVD keys</label>";
+      $("reveal-keys").addEventListener("change", loadConsole);
+    });
+    settle(client.getSmc(), $("card-smc"), function (s, el) {
+      if (!s) { el.textContent = "No SMC data returned."; return; }
+      var unit = s.temperature && s.temperature.celsius;
+      function temps(o) {
+        return o ? "CPU " + fmtTemp(o.cpu, unit) + " · GPU " + fmtTemp(o.gpu, unit) + " · RAM " + fmtTemp(o.memory, unit) : "—";
+      }
+      el.innerHTML = kvTable([
+        ["SMC version", esc(s.smcversion)],
+        ["AV pack", esc(AV_PACK[s.avpack] || ("value " + s.avpack))],
+        ["Tray state", esc(TRAY_STATE[s.traystate] || ("value " + s.traystate))],
+        ["Orientation", esc(TILT_STATE[s.tiltstate] || ("value " + s.tiltstate))],
+        ["DVD media type", esc(DVD_MEDIA[s.dvdmediatype] || ("value " + s.dvdmediatype))],
+        ["Fan targets", esc(temps(s.temperature && s.temperature.target))],
+        ["Shutdown at", esc(temps(s.temperature && s.temperature.max))],
+      ]);
+    });
+    settle(client.getSystemlinkBandwidth(), $("card-bandwidth"), function (b, el) {
+      if (!b) { el.textContent = "No bandwidth data returned."; return; }
+      el.innerHTML = kvTable([
+        ["Downloaded", esc(fmtBytes(b.bytes && b.bytes.downstream))],
+        ["Uploaded", esc(fmtBytes(b.bytes && b.bytes.upstream))],
+        ["Downstream rate", esc(b.rate ? b.rate.downstream : "—")],
+        ["Upstream rate", esc(b.rate ? b.rate.upstream : "—")],
+      ]);
+    });
+    settle(client.getPlugin(), $("card-plugin"), function (p, el) {
+      if (!p) { el.textContent = "No plugin data returned."; return; }
+      var n = p.version && p.version.number ? p.version.number : {};
+      var typeLabel = PLUGIN_TYPE[n.type] ? " (" + PLUGIN_TYPE[n.type] + ")" : "";
+      var feats = [];
+      if (p.features) {
+        Object.keys(p.features).sort().forEach(function (k) {
+          feats.push(k + ": " + (p.features[k] === 0 ? "supported" : "not supported"));
+        });
+      }
+      el.innerHTML = kvTable([
+        ["NOVA version", esc(n.major + "." + n.minor + " build " + n.build + typeLabel)],
+        ["API version", esc(p.version ? p.version.api : "—")],
+        ["Launcher", '<span class="mono">' + esc(p.path && p.path.launcher) + "</span>"],
+        ["Plugins root", '<span class="mono">' + esc(p.path && p.path.root) + "</span>"],
+        ["WebRoot", '<span class="mono">' + esc(p.path && p.path.web) + "</span>"],
+        ["Features", esc(feats.join(" · "))],
+      ]) + '<p class="note">Feature flags as documented in the schema: 0 = supported, 1 = not supported.</p>';
+    });
+    settle(client.getDashlaunch(), $("card-dashlaunch"), function (d, el) {
+      if (!d) { el.textContent = "No DashLaunch data returned."; return; }
+      var n = d.version && d.version.number ? d.version.number : {};
+      var html = kvTable([
+        ["DashLaunch version", esc(n.major + "." + n.minor + "." + n.build)],
+        ["Kernel", esc(d.version ? d.version.kernel : "—")],
+      ]);
+      if (Array.isArray(d.options) && d.options.length) {
+        var rows = d.options.map(function (o) {
+          return [o.category + " · " + o.name, '<span class="mono">' + esc(o.value) + "</span>"];
+        });
+        html += "<h4>Options</h4>" + kvTable(rows);
+      }
+      el.innerHTML = html;
+    });
+  }
+
+  $("btn-refresh").addEventListener("click", loadConsole);
+  $("auto-refresh").addEventListener("change", function () {
+    if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
+    if ($("auto-refresh").checked) {
+      refreshTimer = setInterval(function () {
+        if (client && currentScreen === "console") loadConsole();
+      }, 5000);
+    }
+  });
+
+  function threadState(suspend) {
+    if (!client) return;
+    clearError();
+    client.setThreadState(suspend).then(function () {
+      $("thread-feedback").textContent = suspend
+        ? "Pause sent — NOVA was asked to suspend the running title's main thread."
+        : "Resume sent — NOVA was asked to resume the running title's main thread.";
+    }).catch(showError);
+  }
+  $("btn-pause").addEventListener("click", function () { threadState(true); });
+  $("btn-resume").addEventListener("click", function () { threadState(false); });
+
+  /* ---------------- profiles ---------------- */
+  function loadProfiles() {
+    if (!client) return;
+    clearError();
+    var list = $("profile-list");
+    list.textContent = "Loading…";
+    client.getProfile().then(function (profiles) {
+      list.innerHTML = "";
+      if (!profiles || !profiles.length) {
+        list.textContent = "NOVA returned no profiles.";
+        return;
+      }
+      profiles.forEach(function (p) {
+        var div = document.createElement("div");
+        div.className = "profile";
+        var canvas = document.createElement("canvas");
+        canvas.width = 64; canvas.height = 64;
+        var who = document.createElement("div");
+        who.className = "who";
+        who.innerHTML =
+          "<strong>" + esc(p.gamertag || "(no gamertag)") + "</strong><br>" +
+          "Gamerscore: " + esc(p.gamerscore) + "<br>" +
+          'XUID: <span class="mono">' + esc(p.xuid) + "</span><br>" +
+          (p.signedin === 1 ? "Signed in" : "Not signed in") + " · Player " + (p.index + 1);
+        div.appendChild(canvas);
+        div.appendChild(who);
+        list.appendChild(div);
+        if (p.signedin === 1) {
+          client.getProfileImage(p.index).then(function (buf) {
+            if (buf) {
+              try { drawBmpToCanvas(buf, canvas); } catch (e) { /* leave blank */ }
+            }
+          }).catch(function () { /* gamerpic unavailable — card still shows the profile */ });
+        }
+      });
+    }).catch(showError);
+  }
+  $("btn-profiles-refresh").addEventListener("click", loadProfiles);
+
+  /* ---------------- screenshots ---------------- */
+  function loadScreenshots() {
+    if (!client) return;
+    clearError();
+    var list = $("shot-list");
+    list.textContent = "Loading…";
+    client.listScreencaptures().then(function (shots) {
+      list.innerHTML = "";
+      if (!shots || !shots.length) {
+        list.textContent = "No captures stored for the running title.";
+        return;
+      }
+      shots.forEach(function (m) {
+        var div = document.createElement("div");
+        div.className = "shot";
+        var meta = document.createElement("div");
+        meta.className = "meta";
+        meta.innerHTML =
+          '<span class="mono">' + esc(m.filename) + "</span><br>" +
+          esc(m.info ? m.info.width + " × " + m.info.height + " · " + m.info.format : "") +
+          " · " + esc(fmtBytes(m.filesize)) + " · " + esc(m.timestamp);
+        var viewBtn = document.createElement("button");
+        viewBtn.type = "button";
+        viewBtn.textContent = "View";
+        viewBtn.addEventListener("click", function () { viewCapture(m.filename); });
+        var delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.textContent = "Delete";
+        delBtn.addEventListener("click", function () {
+          if (!window.confirm("Delete capture " + m.filename + " from the console?")) return;
+          client.deleteScreencapture(m.filename).then(loadScreenshots).catch(showError);
+        });
+        div.appendChild(meta);
+        div.appendChild(viewBtn);
+        div.appendChild(delBtn);
+        list.appendChild(div);
+      });
+    }).catch(showError);
+  }
+
+  function viewCapture(filename) {
+    if (!client) return;
+    clearError();
+    client.getScreencaptureImage(filename).then(function (buf) {
+      if (!buf) {
+        showError(new Error("Capture " + filename + " was not found on the console (404)."));
+        return;
+      }
+      var canvas = $("shot-canvas");
+      drawBmpToCanvas(buf, canvas);
+      $("shot-viewer-name").textContent = filename;
+      $("shot-viewer").hidden = false;
+      var link = $("shot-download");
+      if (link.href && link.href.indexOf("blob:") === 0) URL.revokeObjectURL(link.href);
+      canvas.toBlob(function (blob) {
+        if (blob) link.href = URL.createObjectURL(blob);
+      }, "image/png");
+    }).catch(showError);
+  }
+
+  $("btn-capture").addEventListener("click", function () {
+    if (!client) return;
+    clearError();
+    client.takeScreencapture().then(function (meta) {
+      loadScreenshots();
+      if (meta && meta.filename) viewCapture(meta.filename);
+    }).catch(showError);
+  });
+  $("btn-shots-refresh").addEventListener("click", loadScreenshots);
+
+  /* ---------------- achievements ---------------- */
+  function loadAchievements() {
+    if (!client) return;
+    clearError();
+    var list = $("ach-list");
+    list.textContent = "Loading…";
+    Promise.all([client.getAchievement(), client.getAchievementPlayer()]).then(function (res) {
+      var defs = res[0];
+      var players = res[1];
+      list.innerHTML = "";
+      if (!defs || !defs.length) {
+        list.textContent = "The running title has no achievements (NOVA returned none).";
+        return;
+      }
+      var byId = {};
+      (players || []).forEach(function (p) { byId[p.id] = p.player; });
+      defs.forEach(function (a) {
+        var unlocks = byId[a.id] || [];
+        var p1Unlocked = unlocks[0] === 1;
+        var div = document.createElement("div");
+        div.className = "ach";
+        var meta = document.createElement("div");
+        meta.className = "meta";
+        var playersHtml = [0, 1, 2, 3].map(function (i) {
+          return "<span>P" + (i + 1) + " <b>" + (unlocks[i] === 1 ? "unlocked" : "locked") + "</b></span>";
+        }).join(" ");
+        meta.innerHTML =
+          "<strong>" + esc(a.strings ? a.strings.caption : "") + "</strong> · " + esc(a.cred) + " G" +
+          " · " + esc(ACH_TYPE[a.type] || ("type " + a.type)) + (a.hidden === 1 ? " · hidden" : "") + "<br>" +
+          '<span class="desc">' + esc(a.strings ? (p1Unlocked ? a.strings.description : a.strings.unachieved) : "") + "</span><br>" +
+          '<span class="players">' + playersHtml + "</span>";
+        div.appendChild(meta);
+        list.appendChild(div);
+      });
+    }).catch(showError);
+  }
+  $("btn-ach-refresh").addEventListener("click", loadAchievements);
+
+  /* ---------------- session ---------------- */
+  function loadSession() {
+    if (!client) return;
+    clearError();
+    var el = $("session-counters");
+    el.textContent = "Loading…";
+    client.getUpdateNotification().then(function (n) {
+      if (!n) { el.textContent = "No session data returned."; return; }
+      el.innerHTML = kvTable([
+        ["Titles launched", esc(n.title)],
+        ["Profile sign-ins/outs", esc(n.profiles)],
+        ["Screencaptures taken", esc(n.screencapture)],
+        ["Achievement titles counter", esc(n.achievements)],
+      ]) + '<p class="note">Per the schema, the achievements counter increments by 2 for each newly launched title that contains achievements, and the profiles counter also increments when a new title is launched.</p>';
+    }).catch(function (err) { cardError(el, err); });
+  }
+  $("btn-session-refresh").addEventListener("click", loadSession);
+
+  /* ---------------- launch + favourites ---------------- */
+  function loadFavourites() {
+    try {
+      return JSON.parse(localStorage.getItem("sgr2.favourites") || "[]");
+    } catch (e) {
+      return [];
+    }
+  }
+  function saveFavourites(favs) {
+    try { localStorage.setItem("sgr2.favourites", JSON.stringify(favs)); } catch (e) { /* ignore */ }
+  }
+
+  function renderFavourites() {
+    var favs = loadFavourites();
+    var list = $("fav-list");
+    list.innerHTML = "";
+    if (!favs.length) {
+      list.textContent = "No favourites saved on this device yet.";
+      return;
+    }
+    favs.forEach(function (f, i) {
+      var div = document.createElement("div");
+      div.className = "fav";
+      var meta = document.createElement("div");
+      meta.className = "meta";
+      meta.innerHTML = "<strong>" + esc(f.name) + "</strong><br>" +
+        '<span class="mono">' + esc(f.path + "\\" + f.exec) + "</span> · " + esc(LAUNCH_TYPE_LABEL[String(f.type)] || f.type);
+      var useBtn = document.createElement("button");
+      useBtn.type = "button";
+      useBtn.textContent = "Fill form";
+      useBtn.addEventListener("click", function () {
+        $("l-exec").value = f.exec;
+        $("l-path").value = f.path;
+        $("l-type").value = String(f.type);
+      });
+      var launchBtn = document.createElement("button");
+      launchBtn.type = "button";
+      launchBtn.textContent = "Launch";
+      launchBtn.addEventListener("click", function () { doLaunch(f.exec, f.path, f.type); });
+      var delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.textContent = "Remove";
+      delBtn.addEventListener("click", function () {
+        var all = loadFavourites();
+        all.splice(i, 1);
+        saveFavourites(all);
+        renderFavourites();
+      });
+      div.appendChild(meta);
+      div.appendChild(useBtn);
+      div.appendChild(launchBtn);
+      div.appendChild(delBtn);
+      list.appendChild(div);
+    });
+  }
+
+  function doLaunch(exec, path, type) {
+    if (!client) {
+      showError(new Error("Connect to the console first."));
+      return;
+    }
+    clearError();
+    client.launchTitle(exec, path, type).then(function () {
+      $("launch-feedback").textContent = "Launch sent: " + path + "\\" + exec + " (type " + type + "). NOVA answers 202 when the title was launched.";
+    }).catch(showError);
+  }
+
+  $("launch-form").addEventListener("submit", function (ev) {
+    ev.preventDefault();
+    doLaunch($("l-exec").value.trim(), $("l-path").value.trim(), parseInt($("l-type").value, 10));
+  });
+
+  $("btn-fav-add").addEventListener("click", function () {
+    var exec = $("l-exec").value.trim();
+    var path = $("l-path").value.trim();
+    if (!exec || !path) {
+      $("launch-feedback").textContent = "Fill in exec and path first, then save the favourite.";
+      return;
+    }
+    var name = window.prompt("Name for this favourite:", exec);
+    if (!name) return;
+    var favs = loadFavourites();
+    favs.push({ name: name, exec: exec, path: path, type: parseInt($("l-type").value, 10) });
+    saveFavourites(favs);
+    renderFavourites();
+    $("launch-feedback").textContent = "Favourite saved on this device.";
+  });
+
+  renderFavourites();
 })();
