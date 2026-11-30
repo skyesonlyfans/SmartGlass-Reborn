@@ -1,0 +1,52 @@
+:root {
+  --bg: #0b0f0c; --card: #141a16; --card2: #1a221c; --text: #eef4ee; --muted: #9db3a2;
+  --accent: #7ac74f; --accent2: #4dc3ff; --line: #263329; --danger: #e5534b;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+.topbar { display: flex; justify-content: space-between; align-items: center; padding: 14px 18px; border-bottom: 1px solid var(--line); position: sticky; top: 0; background: rgba(11,15,12,.92); backdrop-filter: blur(8px); z-index: 5; }
+.brand { display: flex; gap: 12px; align-items: center; }
+.brand h1 { font-size: 20px; margin: 0; }
+.brand p { margin: 0; font-size: 12px; }
+.accent { color: var(--accent); }
+.muted { color: var(--muted); } .small { font-size: 13px; } .mt { margin-top: 18px; }
+.badge { background: var(--card2); border: 1px solid var(--line); padding: 5px 10px; border-radius: 999px; font-size: 13px; }
+main { max-width: 980px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 16px; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+.card h2 { margin: 0 0 10px; font-size: 17px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@media (max-width: 720px) { .grid2 { grid-template-columns: 1fr; } }
+button { background: var(--card2); color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 9px 14px; font-size: 15px; cursor: pointer; touch-action: none; }
+button:active, button.pressed { border-color: var(--accent); background: #243520; transform: scale(.97); }
+button.primary { background: var(--accent); color: #0c1409; border-color: var(--accent); font-weight: 600; }
+input { background: #0e130f; color: var(--text); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; font-size: 15px; flex: 1; min-width: 130px; }
+.pair-row { display: flex; gap: 8px; flex-wrap: wrap; }
+.msg { min-height: 1.2em; color: var(--accent2); }
+.stats { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 18px; margin: 0 0 12px; }
+.stats div { display: flex; justify-content: space-between; gap: 10px; border-bottom: 1px dashed var(--line); padding: 3px 0; }
+.stats dt, .stats b { color: var(--muted); font-weight: 500; }
+.stats dd { margin: 0; }
+.swatch { display: inline-block; width: 16px; height: 16px; border-radius: 4px; vertical-align: -3px; margin-right: 6px; border: 1px solid var(--line); }
+.row { display: flex; align-items: center; } .gap { gap: 8px; } .wrap { flex-wrap: wrap; }
+.avatar-card { text-align: center; }
+.avatar-card canvas { background: radial-gradient(ellipse at 50% 30%, #223528, #121a14); border-radius: 12px; cursor: pointer; }
+.profile-line { margin-top: 8px; font-size: 17px; }
+.pad { display: grid; grid-template-columns: 150px 1fr 150px; gap: 14px; align-items: start; }
+@media (max-width: 720px) { .pad { grid-template-columns: 1fr 1fr; } .pad .mid { grid-column: 1 / -1; order: 3; } }
+.dpad, .abxy { display: grid; grid-template-columns: repeat(3, 46px); grid-auto-rows: 46px; gap: 4px; justify-content: center; }
+.dpad button, .abxy button { border-radius: 50%; font-weight: 700; padding: 0; }
+.abxy .a { background: #2e7d32; } .abxy .b { background: #b3372f; } .abxy .x { background: #2b5ea7; } .abxy .y { background: #b8860b; }
+.dpad .hub { background: var(--card2); border-radius: 50%; }
+.mid { display: flex; flex-direction: column; gap: 8px; }
+.mid .guide { border-color: var(--accent); }
+.slider { display: flex; flex-direction: column; font-size: 13px; color: var(--muted); gap: 2px; }
+.slider input { padding: 0; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+.tile { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 12px; text-align: left; min-height: 64px; }
+.tile.running { border-color: var(--accent); }
+.tile-kind { color: var(--muted); font-size: 12px; }
+.chip { font-size: 14px; padding: 7px 12px; }
+#mapCanvas { width: 100%; height: auto; border-radius: 12px; border: 1px solid var(--line); cursor: crosshair; }
+#auroraGames .row { justify-content: space-between; padding: 6px 0; border-bottom: 1px dashed var(--line); }
+.feed { margin: 0; padding-left: 18px; color: var(--muted); font-size: 14px; max-height: 220px; overflow: auto; }
+footer { text-align: center; padding: 8px 0 20px; }
