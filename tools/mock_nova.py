@@ -9,7 +9,8 @@ web/js/nova.js — can be verified against the documented wire protocol
 without hardware.
 
 Behaviour copied from the real API documentation:
-  * POST /authenticate takes multipart form fields username/password and
+  * POST /authenticate takes form fields username/password (multipart per
+    the docs; urlencoded also accepted — see parse_multipart) and
     returns {"token": "..."}; wrong credentials get HTTP 401.
   * Every other endpoint requires "Authorization: Bearer <token>" and
     answers 401 without a valid one.
@@ -202,7 +203,7 @@ def parse_multipart(handler):
         # real server evidently does.
         length = int(handler.headers.get("Content-Length", 0))
         body = handler.rfile.read(length).decode("utf-8", "replace")
-        return {k: v[0] for k, v in parse_qs(body).items()}
+        return {k: v[0] for k, v in parse_qs(body, keep_blank_values=True).items()}
     if "multipart/form-data" not in ctype:
         return {}
     boundary = None
