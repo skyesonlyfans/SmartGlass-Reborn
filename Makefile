@@ -1,16 +1,14 @@
-# SmartGlass Reborn — top-level tasks
-.PHONY: test sim serve package
+# SmartGlass Reborn v2 — top-level tasks
+.PHONY: test mock serve package
 
-test: ## host C tests + JS protocol tests + simulator smoke test
-	sh xex/run_host_tests.sh
-	node --test tests/web/*.test.js
-	python3 tests/smoke_simulator.py
+test: ## NOVA client tests against the documented-API test double
+	node tests/nova.test.js
 
-sim: ## run the mock console + web app on :3600
-	python3 tools/simulator.py
+mock: ## run the NOVA test double on :9999 (NOT a console)
+	python3 tools/mock_nova.py
 
-serve: ## serve only the static web app (demo mode works offline)
+serve: ## serve the static web app locally
 	python3 -m http.server 8080 --directory web
 
 package: ## build the release zip in dist/
-	sh tools/package.sh
+	sh tools/package_v2.sh
